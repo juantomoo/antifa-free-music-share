@@ -331,6 +331,7 @@ El idioma se selecciona al inicio. Todos los mensajes, menús y textos de libera
 
 ## 📚 Documentación
 
+- **[Registro de Cambios (CHANGELOG)](CHANGELOG.md)** - Historial organizado de versiones y correcciones
 - **[Guía de Aplicación de Escritorio](ELECTRON-README.md)** - Instalación y uso en Windows, macOS y Linux
 - **[Arquitectura de Descargas](ARQUITECTURA-DESCARGAS.md)** - Cómo funciona el sistema de descarga local
 
