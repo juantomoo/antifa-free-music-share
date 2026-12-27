@@ -141,6 +141,106 @@ export class FileHelper {
     const filename = this.generateFilename(track, format);
     return path.join(downloadDir, filename);
   }
+
+  /**
+   * Resolve an available Chrome/Chromium executable path
+   */
+  static getChromeExecutable(): string | undefined {
+    const fs = require('fs');
+    const systemChromePaths = [
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser'
+    ];
+    for (const p of systemChromePaths) {
+      if (fs.existsSync(p)) {
+        return p;
+      }
+    }
+    try {
+      const puppeteer = require('puppeteer');
+      const p = puppeteer.executablePath();
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // ignore
+    }
+    return undefined;
+  }
+
+  /**
+   * Resolve yt-dlp executable path, prioritizing local .venv (cross-platform)
+   */
+  static getYtDlpExecutable(): string {
+    const fs = require('fs');
+    const path = require('path');
+    const os = require('os');
+    const venvRoots = [
+      path.join(__dirname, '../../.venv'),
+      path.join(process.cwd(), '.venv'),
+      process.env.VIRTUAL_ENV
+    ].filter(Boolean);
+    const candidates: string[] = [];
+    for (const root of venvRoots) {
+      candidates.push(
+        path.join(root, 'bin', 'yt-dlp'),
+        path.join(root, 'Scripts', 'yt-dlp.exe')
+      );
+    }
+    const home = os.homedir();
+    if (home) {
+      candidates.push(
+        path.join(home, '.local', 'bin', 'yt-dlp'),
+        path.join(home, '.local', 'bin', 'yt-dlp.exe')
+      );
+    }
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return 'yt-dlp';
+  }
+
+  /**
+   * Resolve Python executable path, prioritizing local .venv (cross-platform)
+   */
+  static getPythonExecutable(): string {
+    const fs = require('fs');
+    const path = require('path');
+    const venvRoots = [
+      path.join(__dirname, '../../.venv'),
+      path.join(process.cwd(), '.venv'),
+      process.env.VIRTUAL_ENV
+    ].filter(Boolean);
+    for (const root of venvRoots) {
+      for (const rel of [['bin', 'python3'], ['bin', 'python'], ['Scripts', 'python.exe']]) {
+        const candidate = path.join(root, ...rel);
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    }
+    return process.platform === 'win32' ? 'python' : 'python3';
+  }
+
+  /**
+   * Resolve bundled ffmpeg-static binary path (handling Electron app.asar unpacking)
+   */
+  static getFfmpegExecutable(): string | undefined {
+    const fs = require('fs');
+    const path = require('path');
+    try {
+      const ffmpegStatic = require('ffmpeg-static');
+      if (typeof ffmpegStatic !== 'string') return undefined;
+      const unpacked = ffmpegStatic.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+      if (fs.existsSync(unpacked)) return unpacked;
+      if (fs.existsSync(ffmpegStatic)) return ffmpegStatic;
+    } catch {
+      // Fall back to system ffmpeg in PATH
+    }
+    return undefined;
+  }
 }
 
 // Legacy functions for compatibility

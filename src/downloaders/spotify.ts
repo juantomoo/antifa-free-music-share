@@ -1,8 +1,10 @@
 import SpotifyWebApi from 'spotify-web-api-node';
 import puppeteer from 'puppeteer';
+import { existsSync } from 'fs';
 import { Track, Playlist, MusicSource, SearchResult, DownloadResult } from '../types';
 import { Logger } from '../utils/logger';
 import { ConfigManager } from '../utils/config';
+import { FileHelper } from '../utils/file-helper';
 import { YouTubeDownloader } from './youtube';
 import axios from 'axios';
 
@@ -28,7 +30,6 @@ export class SpotifyDownloader {
     }
 
     this.youtubeDownloader = new YouTubeDownloader();
-    this.initializeAuth();
   }
 
   /**
@@ -62,6 +63,9 @@ export class SpotifyDownloader {
     this.logger.info(`Searching Spotify for: ${query}`);
 
     try {
+      if (!this.accessToken) {
+        await this.initializeAuth();
+      }
       if (this.accessToken) {
         return await this.searchWithApi(query, maxResults);
       } else if (this.config.shouldFallbackToScraping()) {
@@ -88,7 +92,7 @@ export class SpotifyDownloader {
       const result = await this.spotifyApi.searchTracks(query, { limit: maxResults });
       const tracks: Track[] = [];
 
-      for (const item of result.body.tracks.items) {
+      for (const item of result.body.tracks?.items || []) {
         tracks.push({
           id: item.id,
           title: item.name,
@@ -98,7 +102,7 @@ export class SpotifyDownloader {
           url: item.external_urls.spotify,
           source: MusicSource.SPOTIFY,
           thumbnailUrl: item.album.images[0]?.url,
-          year: parseInt(item.album.release_date.split('-')[0]),
+          year: item.album.release_date ? parseInt(item.album.release_date.split('-')[0], 10) : undefined,
           trackNumber: item.track_number,
           isrc: item.external_ids?.isrc
         });
@@ -119,9 +123,16 @@ export class SpotifyDownloader {
     
     try {
       const scrapingOptions = this.config.getScrapingOptions();
+      const executablePath = FileHelper.getChromeExecutable();
+
+      if (!executablePath) {
+        this.logger.warn('Spotify scraping skipped: Chrome/Chromium not available.');
+        return { tracks: [], playlists: [], source: MusicSource.SPOTIFY };
+      }
       
       browser = await puppeteer.launch({
-        headless: 'new', // Use new headless mode to avoid deprecation warning
+        executablePath,
+        headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
       });
 
@@ -131,7 +142,7 @@ export class SpotifyDownloader {
       const searchUrl = `https://open.spotify.com/search/${encodeURIComponent(query)}`;
       await page.goto(searchUrl, { waitUntil: 'networkidle2' });
 
-      await page.waitForTimeout(scrapingOptions.delay || 2000);
+      await new Promise((resolve) => setTimeout(resolve, scrapingOptions.delay || 2000));
 
       const tracks = await page.evaluate((maxResults) => {
         const trackElements = document.querySelectorAll('[data-testid="tracklist-row"]');

@@ -25,7 +25,7 @@ export class MusicBrainzService {
   private lastRequest = 0;
 
   constructor() {
-    const appName = process.env.MUSICBRAINZ_APP_NAME || 'youtube-music-downloader';
+    const appName = process.env.MUSICBRAINZ_APP_NAME || 'antifa-free-music-share';
     const appVersion = process.env.MUSICBRAINZ_APP_VERSION || '1.0.0';
     const contact = process.env.MUSICBRAINZ_CONTACT || 'user@example.com';
     this.userAgent = `${appName}/${appVersion} ( ${contact} )`;

@@ -1,19 +1,36 @@
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuration(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string' && value.includes(':')) return value;
+  const totalSeconds = parseInt(value, 10);
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return '';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function clampPercentage(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
 // Initialize language on load
 document.addEventListener('DOMContentLoaded', () => {
   if (typeof initLanguage === 'function') {
     initLanguage();
-  }
-  
-  // Initialize storage manager on Android (no permissions needed for Documents dir)
-  if (window.storageManager && window.storageManager.isAndroid) {
-    setTimeout(async () => {
-      // Set default download path
-      const defaultPath = window.storageManager.defaultPath;
-      document.getElementById('download-path').value = defaultPath;
-      // Ensure directory exists
-      await window.storageManager.ensureDirectory(defaultPath);
-      console.log('Android storage initialized:', defaultPath);
-    }, 500);
   }
   
   // Language selector
@@ -37,7 +54,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (window.electronAPI && window.electronAPI.openExternal) {
         window.electronAPI.openExternal('disclaimer.html');
       } else {
-        // En Android/Web, abrir en la misma ventana
+        // En Web, abrir en la misma ventana
         window.location.href = 'disclaimer.html';
       }
     });
@@ -87,11 +104,7 @@ document.getElementById('select-path-btn').addEventListener('click', async () =>
     }
   } catch (error) {
     console.error('Error selecting folder:', error);
-    if (window.storageManager && window.storageManager.isAndroid) {
-      window.storageManager.showPermissionMessage();
-    } else {
-      showNotification('❌ Error: ' + error.message, 'error');
-    }
+    showNotification('❌ Error: ' + error.message, 'error');
   }
 });
 
@@ -110,9 +123,7 @@ document.getElementById('select-metadata-btn').addEventListener('click', async (
     }
   } catch (error) {
     console.error('Error selecting folder:', error);
-    if (window.storageManager && window.storageManager.isAndroid) {
-      window.storageManager.showPermissionMessage();
-    }
+    showNotification('❌ Error: ' + error.message, 'error');
   }
 });
 
@@ -131,9 +142,7 @@ document.getElementById('select-coverart-btn').addEventListener('click', async (
     }
   } catch (error) {
     console.error('Error selecting folder:', error);
-    if (window.storageManager && window.storageManager.isAndroid) {
-      window.storageManager.showPermissionMessage();
-    }
+    showNotification('❌ Error: ' + error.message, 'error');
   }
 });
 
@@ -152,9 +161,7 @@ document.getElementById('select-lyrics-btn').addEventListener('click', async () 
     }
   } catch (error) {
     console.error('Error selecting folder:', error);
-    if (window.storageManager && window.storageManager.isAndroid) {
-      window.storageManager.showPermissionMessage();
-    }
+    showNotification('❌ Error: ' + error.message, 'error');
   }
 });
 
@@ -171,33 +178,46 @@ document.getElementById('search-btn').addEventListener('click', async () => {
 
   try {
     let tracks = [];
+    let searchError = '';
+    const isElectronSearch = !!(window.electronAPI && window.electronAPI.searchTracks);
     
-    // Try Electron API first (if available)
-    if (window.electronAPI && window.electronAPI.searchTracks) {
+    // Prefer Electron main-process search (no CORS, multi-strategy InnerTube + fallbacks)
+    if (isElectronSearch) {
       try {
         const result = await window.electronAPI.searchTracks(query);
-        if (result.success && result.tracks.length > 0) {
+        if (result && result.success && Array.isArray(result.tracks)) {
           tracks = result.tracks;
+        } else if (result && result.error) {
+          searchError = result.error;
+          console.warn('Electron search failed:', searchError);
         }
       } catch (electronError) {
+        searchError = electronError.message;
         console.log('Electron search failed, falling back to client search:', electronError);
       }
     }
     
-    // Fallback to client-side search (works in Android/Web)
+    // Fallback to client-side search (standalone HTML/Web mode)
     if (tracks.length === 0 && window.youtubeSearchClient) {
       console.log('Using client-side YouTube search');
       tracks = await window.youtubeSearchClient.searchTracks(query);
+      if (tracks.length === 0 && !searchError && window.youtubeSearchClient.lastError) {
+        searchError = window.youtubeSearchClient.lastCorsError
+          ? 'El navegador bloquea las búsquedas directas a YouTube por CORS. Usa la app de escritorio (AppImage / .deb / .rpm / .exe o `npm run electron`).'
+          : window.youtubeSearchClient.lastError;
+      }
     }
     
     if (tracks.length > 0) {
       displaySearchResults(tracks);
+    } else if (searchError) {
+      resultsContainer.innerHTML = `<p style="color: var(--accent-red);">${escapeHtml(t('notifyError'))}: ${escapeHtml(searchError)}</p>`;
     } else {
-      resultsContainer.innerHTML = `<p style="color: var(--text-tertiary);">${t('noResults')}</p>`;
+      resultsContainer.innerHTML = `<p style="color: var(--text-tertiary);">${escapeHtml(t('noResults'))}</p>`;
     }
   } catch (error) {
     console.error('Search error:', error);
-    resultsContainer.innerHTML = `<p style="color: var(--accent-red);">${t('notifyError')}: ${error.message}</p>`;
+    resultsContainer.innerHTML = `<p style="color: var(--accent-red);">${escapeHtml(t('notifyError'))}: ${escapeHtml(error.message)}</p>`;
   }
 });
 
@@ -220,6 +240,11 @@ document.getElementById('playlist-btn').addEventListener('click', async () => {
 
   if (!downloadPath) {
     showNotification(t('notifyPathEmpty'), 'warning');
+    return;
+  }
+
+  if (!window.electronAPI || !window.electronAPI.downloadPlaylist) {
+    showNotification('⚠️ La descarga de playlists solo está disponible en la app de escritorio.', 'warning');
     return;
   }
 
@@ -273,7 +298,8 @@ document.getElementById('update-metadata-btn').addEventListener('click', async (
     const result = await window.electronAPI.updateMetadata(folderPath);
     
     if (result.success) {
-      showNotification(`✅ Metadata actualizada: ${result.completed} archivos`, 'success');
+      const failText = result.failed ? ` (${result.failed} sin cambios)` : '';
+      showNotification(`✅ Metadata actualizada: ${result.completed} de ${result.total} archivos${failText}`, 'success');
     } else {
       showNotification(`${t('notifyError')}: ${result.error}`, 'error');
     }
@@ -309,7 +335,8 @@ document.getElementById('add-coverart-btn').addEventListener('click', async () =
     const result = await window.electronAPI.addCoverArt(folderPath);
     
     if (result.success) {
-      showNotification(`✅ Portadas agregadas: ${result.completed} archivos`, 'success');
+      const failText = result.failed ? ` (${result.failed} sin portada)` : '';
+      showNotification(`✅ Portadas agregadas: ${result.completed} de ${result.total} archivos${failText}`, 'success');
     } else {
       showNotification(`${t('notifyError')}: ${result.error}`, 'error');
     }
@@ -345,7 +372,8 @@ document.getElementById('add-lyrics-btn').addEventListener('click', async () => 
     const result = await window.electronAPI.addLyrics(folderPath);
     
     if (result.success) {
-      showNotification(`✅ Letras agregadas: ${result.completed} archivos`, 'success');
+      const failText = result.failed ? ` (${result.failed} sin letras)` : '';
+      showNotification(`✅ Letras agregadas: ${result.completed} de ${result.total} archivos${failText}`, 'success');
     } else {
       showNotification(`${t('notifyError')}: ${result.error}`, 'error');
     }
@@ -374,18 +402,19 @@ function displaySearchResults(tracks) {
     const resultItem = document.createElement('div');
     resultItem.className = 'result-item';
     resultItem.setAttribute('data-track-index', index);
+    const formattedDuration = formatDuration(track.duration);
     
     resultItem.innerHTML = `
       <div class="result-info">
-        <div class="result-title">🎵 ${track.title}</div>
+        <div class="result-title">🎵 ${escapeHtml(track.title)}</div>
         <div class="result-details">
-          <span>👤 ${track.artist}</span>
-          ${track.album && track.album !== 'Unknown Album' ? `<span>💿 ${track.album}</span>` : ''}
-          ${track.duration ? `<span>⏱️ ${track.duration}</span>` : ''}
+          <span>👤 ${escapeHtml(track.artist)}</span>
+          ${track.album && track.album !== 'Unknown Album' ? `<span>💿 ${escapeHtml(track.album)}</span>` : ''}
+          ${formattedDuration ? `<span>⏱️ ${escapeHtml(formattedDuration)}</span>` : ''}
         </div>
       </div>
       <button class="btn btn-small download-track-btn" data-track-index="${index}">
-        ${t('downloadTrack')}
+        ${escapeHtml(t('downloadTrack'))}
       </button>
     `;
     
@@ -407,8 +436,11 @@ async function downloadSingleTrack(track) {
     return;
   }
 
-  // Verificar que download manager esté disponible
-  if (!window.downloadManager) {
+  // Detectar si estamos en Electron (desktop) con bridge disponible
+  const isElectron = !!(window.electronAPI && window.electronAPI.downloadTracks);
+
+  // Verificar que exista al menos una ruta de descarga (Electron bridge o DownloadManager web)
+  if (!isElectron && !window.downloadManager) {
     showNotification('⚠️ Download manager no está listo. Recarga la página.', 'warning');
     return;
   }
@@ -434,6 +466,47 @@ async function downloadSingleTrack(track) {
   if (!videoId) {
     showNotification('❌ No se pudo obtener el ID del video', 'error');
     progressSection.style.display = 'none';
+    return;
+  }
+
+  // Ruta preferente en escritorio: usar el bridge de Electron (yt-dlp local), que ya funciona en CLI
+  if (isElectron) {
+    try {
+      // Mapear la pista del UI al formato esperado por el bridge/CLI
+      const cliTrack = {
+        id: track.videoId || track.id || videoId,
+        title: track.title || 'Unknown Title',
+        artist: track.artist || 'Unknown Artist',
+        album: track.album || 'Unknown Album',
+        duration: track.duration || 0,
+        url: track.url || `https://www.youtube.com/watch?v=${videoId}`,
+        thumbnailUrl: track.thumbnailUrl || track.thumbnail || null,
+        source: track.source || 'youtube_music'
+      };
+
+      const result = await window.electronAPI.downloadTracks([cliTrack], downloadPath);
+
+      if (result && result.success && result.downloaded > 0) {
+        progressFill.style.width = '100%';
+        progressText.textContent = '100%';
+        progressMessage.textContent = '✅ ¡Descarga completada por yt-dlp local!';
+        showNotification(`✅ ${cliTrack.title} descargado exitosamente`, 'success');
+      } else {
+        const errorMsg = (result && result.error) || 'No se pudo completar la descarga en modo escritorio';
+        progressMessage.textContent = `❌ Error: ${errorMsg}`;
+        showNotification(`❌ Error: ${errorMsg}`, 'error');
+      }
+    } catch (error) {
+      console.error('Electron download error:', error);
+      progressMessage.textContent = `❌ Error: ${error.message}`;
+      showNotification(`❌ Error: ${error.message}`, 'error');
+    } finally {
+      setTimeout(() => {
+        progressSection.style.display = 'none';
+      }, 3000);
+    }
+
+    // Evitar seguir por la ruta web/DownloadManager cuando ya usamos el bridge
     return;
   }
 
@@ -494,59 +567,69 @@ async function downloadSingleTrack(track) {
   }
 }
 
+
 // Progress listeners
-window.electronAPI.onDownloadProgress((data) => {
-  const progressFill = document.getElementById('progress-fill');
-  const progressText = document.getElementById('progress-text');
-  const progressMessage = document.getElementById('progress-message');
+if (window.electronAPI && window.electronAPI.onDownloadProgress) {
+  window.electronAPI.onDownloadProgress((data) => {
+    const progressFill = document.getElementById('progress-fill');
+    const progressText = document.getElementById('progress-text');
+    const progressMessage = document.getElementById('progress-message');
 
-  if (progressFill && progressText && progressMessage) {
-    progressFill.style.width = `${data.percentage}%`;
-    progressText.textContent = `${data.percentage}%`;
-    
-    if (data.current && data.total) {
-      progressMessage.textContent = `${data.message} (${data.current}/${data.total})`;
-    } else {
-      progressMessage.textContent = data.message;
+    if (progressFill && progressText && progressMessage) {
+      const pct = clampPercentage(data.percentage);
+      progressFill.style.width = `${pct}%`;
+      progressText.textContent = `${pct}%`;
+      
+      if (data.current && data.total) {
+        progressMessage.textContent = `${data.message} (${data.current}/${data.total})`;
+      } else {
+        progressMessage.textContent = data.message;
+      }
     }
-  }
-});
+  });
+}
 
-window.electronAPI.onMetadataProgress((data) => {
-  const progressFill = document.getElementById('modal-progress-fill');
-  const progressText = document.getElementById('modal-progress-text');
-  const progressMessage = document.getElementById('modal-message');
-  const filesList = document.getElementById('modal-files-list');
+if (window.electronAPI && window.electronAPI.onMetadataProgress) {
+  window.electronAPI.onMetadataProgress((data) => {
+    const progressFill = document.getElementById('modal-progress-fill');
+    const progressText = document.getElementById('modal-progress-text');
+    const progressMessage = document.getElementById('modal-message');
+    const filesList = document.getElementById('modal-files-list');
 
-  if (progressFill && progressText && progressMessage) {
-    progressFill.style.width = `${data.percentage}%`;
-    progressText.textContent = `${data.percentage}%`;
-    
-    if (data.current && data.total) {
-      progressMessage.textContent = `${data.message} (${data.current}/${data.total})`;
-    } else {
-      progressMessage.textContent = data.message;
+    if (progressFill && progressText && progressMessage) {
+      const pct = clampPercentage(data.percentage);
+      progressFill.style.width = `${pct}%`;
+      progressText.textContent = `${pct}%`;
+      
+      if (data.current && data.total) {
+        progressMessage.textContent = `${data.message} (${data.current}/${data.total})`;
+      } else {
+        progressMessage.textContent = data.message;
+      }
+      
+      // Update files list if provided
+      if (data.files && data.files.length > 0 && filesList) {
+        filesList.innerHTML = data.files.map(file => {
+          const safeStatus = file.status === 'success' ? 'success' : 'error';
+          return `<div class="file-item ${safeStatus}">${escapeHtml(file.name)}</div>`;
+        }).join('');
+      }
     }
-    
-    // Update files list if provided
-    if (data.files && data.files.length > 0 && filesList) {
-      filesList.innerHTML = data.files.map(file => 
-        `<div class="file-item ${file.status}">${file.name}</div>`
-      ).join('');
-    }
-  }
-});
+  });
+}
 
 // Reflexive messages
-window.electronAPI.onReflectiveMessage((message) => {
-  const reflexiveElement = document.getElementById('reflexive-message');
-  if (reflexiveElement) {
-    reflexiveElement.innerHTML = `
-      <p><strong>${message.message}</strong></p>
-      <p class="reflexive-context">${message.context}</p>
-    `;
-  }
-});
+if (window.electronAPI && window.electronAPI.onReflectiveMessage) {
+  window.electronAPI.onReflectiveMessage((message) => {
+    const reflexiveElement = document.getElementById('reflexive-message');
+    if (reflexiveElement && message) {
+      reflexiveElement.innerHTML = `
+        <p><strong>${escapeHtml(message.message)}</strong></p>
+        <p class="reflexive-context">${escapeHtml(message.context)}</p>
+      `;
+    }
+  });
+}
 
 // Toast notification system
 function showNotification(message, type = 'info') {

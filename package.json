@@ -18,58 +18,34 @@
     "package": "npm run build && electron-builder",
     "package-win": "npm run build && electron-builder --win",
     "package-mac": "npm run build && electron-builder --mac",
-    "package-linux": "npm run build && electron-builder --linux",
-    "android:sync": "npx cap sync android",
-    "android:open": "npx cap open android",
-    "android:build": "npm run android:sync && cd android && ./gradlew assembleRelease",
-    "android:build-debug": "npm run android:sync && cd android && ./gradlew assembleDebug",
-    "android:run": "npm run android:sync && npx cap run android"
+    "package-linux": "npm run build && electron-builder --linux"
   },
   "dependencies": {
-    "@capacitor/android": "^7.4.4",
-    "@capacitor/app": "^7.1.0",
-    "@capacitor/cli": "^7.4.4",
-    "@capacitor/core": "^7.4.4",
-    "@capacitor/filesystem": "^7.1.4",
     "@distube/ytdl-core": "^4.16.12",
-    "@ffmpeg/core": "^0.12.10",
-    "@ffmpeg/ffmpeg": "^0.12.15",
-    "@types/node": "^20.10.0",
-    "axios": "^1.13.2",
-    "axios-retry": "^4.5.0",
-    "chalk": "^5.3.0",
-    "cheerio": "^1.0.0-rc.12",
+    "axios": "^1.23.0",
+    "chalk": "^5.6.2",
     "cli-progress": "^3.12.0",
     "cli-table3": "^0.6.5",
     "commander": "^11.1.0",
-    "cors-anywhere": "^0.4.4",
-    "dotenv": "^17.2.3",
-    "ffmpeg-static": "^5.2.0",
-    "fs-extra": "^11.3.2",
-    "fuzzy-search": "^3.2.1",
-    "genius-lyrics": "^4.4.7",
-    "glob": "^11.0.3",
-    "inquirer": "^9.2.12",
-    "jsmediatags": "^3.9.7",
-    "music-metadata-browser": "^2.5.11",
-    "musicbrainz-api": "^0.26.0",
+    "dotenv": "^17.4.2",
+    "ffmpeg-static": "^5.3.0",
+    "fs-extra": "^11.4.1",
+    "inquirer": "^9.3.8",
     "node-id3": "^0.2.9",
     "ora": "^7.0.1",
     "p-limit": "^3.1.0",
-    "puppeteer": "^21.5.2",
-    "spotify-web-api-node": "^5.0.2",
-    "ts-node": "^10.9.1",
-    "typescript": "^5.3.2",
-    "youtube-dl-exec": "^2.4.13",
-    "youtube-search-without-api-key": "^2.0.7",
-    "ytdl-core": "^4.11.5"
+    "puppeteer": "^24.43.1",
+    "spotify-web-api-node": "^5.0.2"
   },
   "devDependencies": {
     "@types/cli-progress": "^3.11.5",
-    "@types/inquirer": "^9.0.7",
+    "@types/inquirer": "^9.0.10",
+    "@types/node": "^20.19.43",
     "@types/spotify-web-api-node": "^5.0.11",
-    "electron": "^39.1.1",
-    "electron-builder": "^26.0.12"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
   },
   "keywords": [
     "music-liberation",
@@ -82,14 +58,15 @@
     "free-culture",
     "copyleft"
   ],
-  "author": "Eonaria Project",
+  "author": "Eonaria Project <surglobal@proton.me>",
+  "homepage": "https://github.com/juantomoo/antifa-free-music-share",
   "license": "GPL-3.0-or-later",
   "repository": {
     "type": "git",
     "url": "https://github.com/juantomoo/antifa-free-music-share.git"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "build": {
     "appId": "com.eonaria.antifa-free-music-share",
@@ -100,8 +77,11 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "node_modules/**/*",
+      "config/default.json",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**/*"
     ],
     "extraResources": [
       {

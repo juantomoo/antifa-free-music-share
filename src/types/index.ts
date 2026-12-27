@@ -71,6 +71,21 @@ export interface ScrapingOptions {
   delay?: number;
 }
 
+export interface YtDlpOptions {
+  userAgent?: string;
+  extractorArgs?: string[];
+  clientOrder?: string[];
+  minSleepInterval?: number;
+  sleepRequests?: number;
+  maxSleepInterval?: number;
+  retries?: number;
+  fragmentRetries?: number;
+  concurrentFragments?: number;
+  bufferSize?: string;
+  httpChunkSize?: string;
+  forceIpv4?: boolean;
+}
+
 export interface APICredentials {
   spotify?: {
     clientId: string;
@@ -93,6 +108,7 @@ export interface AppConfig {
   downloadOptions: DownloadOptions;
   apiCredentials: APICredentials;
   scrapingOptions: ScrapingOptions;
+  ytdlpOptions: YtDlpOptions;
   sources: MusicSource[];
   fallbackToScraping: boolean;
   maxSearchResults: number;

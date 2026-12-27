@@ -27,7 +27,12 @@ class DownloadManager {
       }
 
       const { FFmpeg } = FFmpegWASM;
-      const { fetchFile, toBlobURL } = FFmpegUtil;
+      const toBlobURL = window.FFmpegUtil?.toBlobURL || (async (url, mimeType) => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        const buf = await res.arrayBuffer();
+        return URL.createObjectURL(new Blob([buf], { type: mimeType }));
+      });
       
       this.ffmpeg = new FFmpeg();
       this.ffmpeg.on('log', ({ message }) => {
@@ -38,8 +43,8 @@ class DownloadManager {
         console.log(`Progreso conversión: ${Math.round(progress * 100)}%`);
       });
 
-      // Cargar FFmpeg desde CDN
-      const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
+      // Cargar FFmpeg desde CDN (versiones alineadas y verificadas)
+      const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm';
       const coreURL = await toBlobURL(
         `${baseURL}/ffmpeg-core.js`,
         'text/javascript'
@@ -67,12 +72,19 @@ class DownloadManager {
     try {
       // Intentar con API pública de yt-dlp primero
       try {
-        const ytdlpResponse = await fetch(`https://yt-dlp-api.vercel.app/api/info?url=https://www.youtube.com/watch?v=${videoId}`);
+        // La API actual usa el parámetro "query" (no "url")
+        const ytdlpResponse = await fetch(
+          `https://yt-dlp-api.vercel.app/api/info?query=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+          { signal: AbortSignal.timeout(8000) }
+        );
         
         if (ytdlpResponse.ok) {
           const data = await ytdlpResponse.json();
           
-          if (data.formats && data.formats.length > 0) {
+          // Algunas respuestas de error vienen con status:"error" y text:"Source server error 502", etc.
+          if (data.status === 'error') {
+            console.warn('yt-dlp API error:', data.text || data.message || 'unknown error');
+          } else if (data.formats && data.formats.length > 0) {
             // Filtrar solo audio y ordenar por calidad
             const audioFormats = data.formats
               .filter(f => f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none'))
@@ -101,14 +113,16 @@ class DownloadManager {
 
       // Fallback: usar invidious API (público, sin costo)
       const invidiousInstances = [
+        'https://yewtu.be',
         'https://invidious.fdn.fr',
-        'https://inv.riverside.rocks',
-        'https://invidious.snopyta.org'
+        'https://invidious.kavin.rocks'
       ];
 
       for (const instance of invidiousInstances) {
         try {
-          const response = await fetch(`${instance}/api/v1/videos/${videoId}`);
+          const response = await fetch(`${instance}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+            signal: AbortSignal.timeout(8000)
+          });
           
           if (response.ok) {
             const data = await response.json();
@@ -306,13 +320,14 @@ class DownloadManager {
     const downloadId = `download_${Date.now()}`;
     this.activeDownloads.set(downloadId, { status: 'starting', progress: 0 });
 
+    const {
+      onProgress = () => {},
+      onStatusChange = () => {},
+      onComplete = () => {},
+      onError = () => {}
+    } = callbacks;
+
     try {
-      const {
-        onProgress = () => {},
-        onStatusChange = () => {},
-        onComplete = () => {},
-        onError = () => {}
-      } = callbacks;
 
       // Paso 1: Obtener información del video
       onStatusChange({ status: 'fetching_info', message: 'Obteniendo información del video...' });
@@ -372,8 +387,9 @@ class DownloadManager {
       );
 
       // Usar storage manager para guardar
+      let downloadPath = '';
       if (window.storageManager) {
-        const downloadPath = document.getElementById('download-path')?.value || 
+        downloadPath = document.getElementById('download-path')?.value || 
                             window.storageManager.defaultPath;
         
         await window.storageManager.ensureDirectory(downloadPath);
@@ -441,34 +457,46 @@ class DownloadManager {
 
 // Exponer globalmente
 if (typeof window !== 'undefined') {
-  // Variables globales para FFmpeg
-  window.FFmpegWASM = null;
-  window.FFmpegUtil = null;
-  
-  // Cargar FFmpeg desde CDN
-  const script1 = document.createElement('script');
-  script1.src = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js';
-  script1.async = true;
-  script1.onload = () => {
-    console.log('FFmpeg script cargado');
-    window.FFmpegWASM = window.FFmpeg;
-  };
-  document.head.appendChild(script1);
+  const isElectronDesktop = !!(window.electronAPI && window.electronAPI.downloadTracks);
 
-  const script2 = document.createElement('script');
-  script2.src = 'https://unpkg.com/@ffmpeg/util@0.12.1/dist/umd/index.js';
-  script2.async = true;
-  script2.onload = () => {
-    console.log('FFmpeg util script cargado');
-    window.FFmpegUtil = window.FFmpegUtil || window;
-  };
-  document.head.appendChild(script2);
+  // Only load FFmpeg.wasm from CDN in browser/web fallback mode (desktop uses local ffmpeg-static)
+  if (!isElectronDesktop) {
+    const script1 = document.createElement('script');
+    script1.src = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.js';
+    script1.async = true;
+    script1.onload = () => {
+      console.log('FFmpeg script cargado:', !!window.FFmpegWASM);
+    };
+    document.head.appendChild(script1);
+
+    // Provide minimal native FFmpegUtil.toBlobURL helper (avoids upstream @ffmpeg/util UMD exports bug)
+    window.FFmpegUtil = window.FFmpegUtil || {
+      toBlobURL: async (url, mimeType) => {
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} loading ${url}`);
+        }
+        const buffer = await response.arrayBuffer();
+        return URL.createObjectURL(new Blob([buffer], { type: mimeType }));
+      },
+      fetchFile: async (file) => {
+        if (typeof file === 'string') {
+          const response = await fetch(file);
+          return new Uint8Array(await response.arrayBuffer());
+        }
+        if (file && typeof file.arrayBuffer === 'function') {
+          return new Uint8Array(await file.arrayBuffer());
+        }
+        return file;
+      }
+    };
+  }
 
   // Inicializar cuando scripts estén cargados
   window.addEventListener('load', () => {
     setTimeout(() => {
       window.downloadManager = new DownloadManager();
       console.log('Download Manager inicializado');
-    }, 2000); // Dar tiempo a que scripts se carguen
+    }, isElectronDesktop ? 100 : 1500);
   });
 }

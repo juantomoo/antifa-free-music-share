@@ -55,6 +55,62 @@ class YTMusicDownloader {
     }, cliProgress.Presets.shades_classic);
   }
 
+  private buildYtDlpArgs(clientOverride?: string): string[] {
+    return this.config.buildYtDlpArgs(clientOverride);
+  }
+
+  private getYtDlpClientOrder(): Array<string | undefined> {
+    const clients = this.config.getYtDlpClientOrder().filter(c => c !== 'web');
+    // Prioritize default (undefined) so yt-dlp uses its internal optimal clients, with configured fallbacks
+    return [undefined, ...clients];
+  }
+
+  private isRetriableYtDlpError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.includes('HTTP Error 403') || 
+           message.includes('unable to download video data') ||
+           message.includes('Requested format is not available') ||
+           message.includes('Sign in to confirm');
+  }
+
+  private async execYtDlpJson(url: string, clientOverride?: string): Promise<string> {
+    const { execFile } = require('child_process');
+    const util = require('util');
+    const execFileAsync = util.promisify(execFile);
+    const args = [
+      ...this.buildYtDlpArgs(clientOverride),
+      '--dump-json',
+      '--',
+      url
+    ];
+
+    const { stdout } = await execFileAsync(FileHelper.getYtDlpExecutable(), args, {
+      encoding: 'utf8',
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: 30000
+    });
+
+    return stdout;
+  }
+
+  private async execYtDlpJsonWithRetry(url: string): Promise<string> {
+    const clientOrder = this.getYtDlpClientOrder();
+    let lastError: unknown;
+
+    for (const client of clientOrder) {
+      try {
+        return await this.execYtDlpJson(url, client);
+      } catch (error) {
+        lastError = error;
+        if (!this.isRetriableYtDlpError(error)) {
+          break;
+        }
+      }
+    }
+
+    throw lastError;
+  }
+
   /**
    * Check if file already exists
    */
@@ -437,8 +493,16 @@ class YTMusicDownloader {
     const t = i18n.t();
     console.log(chalk.yellow(t.liberationMessages.beforeDownload));
     
-    // Process each URL using the working getPlaylistTracks workflow
-    const tracksToDownload = [];
+    // Prepare tracks for parallel downloading
+    const tracksToDownload: Array<{
+      title: string;
+      artist: string;
+      album: string;
+      year: number | null;
+      url: string;
+      filename: string;
+      thumbnailUrl: string | null;
+    }> = [];
     
     for (const track of selectedTracks) {
       this.logger.debug(`🔍 Processing search result track:`);
@@ -447,22 +511,47 @@ class YTMusicDownloader {
       this.logger.debug(`   URL: ${track.url}`);
       this.logger.debug(`   Album: ${track.album || 'N/A'}`);
       
-      if (track.url) {
-        // Use getPlaylistTracks to get full metadata (this workflow works!)
-        this.logger.debug(`📥 Calling getPlaylistTracks for: ${track.url}`);
-        const fullTrackData = await this.getPlaylistTracks(track.url);
-        
-        this.logger.debug(`📊 getPlaylistTracks returned ${fullTrackData.length} tracks`);
-        if (fullTrackData.length > 0) {
-          this.logger.debug(`✅ First track data:`);
-          this.logger.debug(JSON.stringify(fullTrackData[0], null, 2));
-          tracksToDownload.push(fullTrackData[0]);
-        } else {
-          this.logger.error(`❌ getPlaylistTracks returned empty array for: ${track.url}`);
+      let audioUrl = track.url;
+      const isYouTube = track.url && (track.url.includes('youtube.com') || track.url.includes('youtu.be'));
+
+      if (!isYouTube) {
+        // Deezer, Spotify, Tidal streams have DRM and cannot be passed directly to yt-dlp.
+        // Search YouTube for matching audio while retaining rich source metadata.
+        this.logger.info(`🔍 Buscando audio en YouTube para: ${track.artist} - ${track.title} (${track.source})`);
+        const ytDownloader = (this.downloaders.get(MusicSource.YOUTUBE) || this.downloaders.get(MusicSource.YOUTUBE_MUSIC)) as YouTubeDownloader;
+        if (ytDownloader && typeof ytDownloader.searchTracks === 'function') {
+          try {
+            const ytResults = await ytDownloader.searchTracks(`${track.artist} ${track.title}`, 1);
+            if (ytResults && ytResults.tracks && ytResults.tracks.length > 0) {
+              audioUrl = ytResults.tracks[0].url;
+              this.logger.info(`✅ Audio correspondiente encontrado en YouTube: ${audioUrl}`);
+            } else {
+              this.logger.warn(`⚠️ No se encontró audio en YouTube para: ${track.artist} - ${track.title}`);
+            }
+          } catch (err) {
+            this.logger.error(`Error buscando audio en YouTube para ${track.title}:`, err);
+          }
         }
-      } else {
-        this.logger.error(`❌ Track missing URL: ${track.title}`);
       }
+
+      if (!audioUrl) {
+        this.logger.error(`❌ Track missing valid audio URL: ${track.title}`);
+        continue;
+      }
+
+      const sanitizedArtist = (track.artist || 'Unknown Artist').replace(/[<>:"/\\|?*]/g, '');
+      const sanitizedTrack = (track.title || 'Unknown Track').replace(/[<>:"/\\|?*]/g, '');
+      const filename = `${sanitizedArtist} - ${sanitizedTrack}.mp3`;
+
+      tracksToDownload.push({
+        title: track.title,
+        artist: track.artist,
+        album: track.album || 'Unknown Album',
+        year: track.year || null,
+        url: audioUrl,
+        filename: filename,
+        thumbnailUrl: track.thumbnailUrl || null
+      });
     }
     
     this.logger.debug(`🎵 Total tracks to download: ${tracksToDownload.length}`);
@@ -495,13 +584,10 @@ class YTMusicDownloader {
     this.logger.debug(`📋 getPlaylistTracks called with URL: ${playlistUrl}`);
     
     const { spawn } = require('child_process');
-    const { exec } = require('child_process');
-    const util = require('util');
-    const execAsync = util.promisify(exec);
     const pLimit = require('p-limit');
     
     // Check if it's a single video or a playlist
-    const isSingleVideo = /watch\?v=/.test(playlistUrl) && !/list=/.test(playlistUrl);
+    const isSingleVideo = (/watch\?v=/.test(playlistUrl) && !/list=/.test(playlistUrl)) || /youtu\.be\//.test(playlistUrl);
     
     this.logger.debug(`🔍 URL type: ${isSingleVideo ? 'Single Video' : 'Playlist'}`);
     
@@ -512,12 +598,7 @@ class YTMusicDownloader {
       try {
         this.logger.debug(`🎬 Running yt-dlp --dump-json for: ${playlistUrl}`);
         
-        // Suppress stderr warnings from yt-dlp
-        const { stdout: jsonOutput } = await execAsync(`yt-dlp --dump-json "${playlistUrl}" 2>/dev/null`, {
-          encoding: 'utf8',
-          maxBuffer: 10 * 1024 * 1024,
-          timeout: 30000
-        });
+        const jsonOutput = await this.execYtDlpJsonWithRetry(playlistUrl);
         
         this.logger.debug(`📦 yt-dlp returned ${jsonOutput.length} bytes of JSON`);
         
@@ -572,9 +653,11 @@ class YTMusicDownloader {
     
     // Step 1: Get video URLs from playlist (fast)
     const videoUrls: string[] = [];
-    const flatProcess = spawn('yt-dlp', [
+    const flatProcess = spawn(FileHelper.getYtDlpExecutable(), [
+      ...this.buildYtDlpArgs(),
       '--flat-playlist',
       '--print', '%(url)s',
+      '--',
       playlistUrl
     ]);
     
@@ -704,12 +787,7 @@ class YTMusicDownloader {
     const promises = urls.map((videoUrl, index) => 
       limit(async () => {
         try {
-          // Get JSON metadata for this specific video (suppress stderr warnings)
-          const { stdout: jsonOutput } = await execAsync(`yt-dlp --dump-json "${videoUrl}" 2>/dev/null`, {
-            encoding: 'utf8',
-            maxBuffer: 10 * 1024 * 1024, // 10MB buffer
-            timeout: 30000 // 30 second timeout per track
-          });
+          const jsonOutput = await this.execYtDlpJsonWithRetry(videoUrl);
           
           const metadata = JSON.parse(jsonOutput);
         
@@ -982,6 +1060,7 @@ class YTMusicDownloader {
     });
     
     console.log(chalk.blue('\n🎵 Starting parallel downloads...\n'));
+    this.logger.info(`Using yt-dlp options: ${JSON.stringify(this.config.getYtDlpOptions())}`);
     
     const completedTracks: string[] = [];
     const failedTracks: string[] = [];
@@ -1072,92 +1151,133 @@ class YTMusicDownloader {
       this.logger.info(chalk.cyan(`🔄 Starting: ${displayTitle}`));
       
       const { spawn } = require('child_process');
-      
-      // Download with yt-dlp and progress tracking - optimized for speed
-      const downloadProcess = spawn('yt-dlp', [
-        '-x', 
-        '--audio-format', 'mp3',
-        '--audio-quality', '320K',
-        '--progress',
-        '--newline',
-        '--no-warnings',
-        '--concurrent-fragments', '4', // Download fragments in parallel
-        '--retries', '3',
-        '--fragment-retries', '3',
-        '--buffer-size', '16K',
-        '--http-chunk-size', '10M',
-        '-o', outputPath.replace('.mp3', '.%(ext)s'),
-        track.url
-      ], {
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
-      
-      let downloadProgress = 0;
-      let fileSize = 'Unknown';
-      let errorOutput = '';
-      
-      downloadProcess.stdout.on('data', (data: Buffer) => {
-        const output = data.toString();
-        
-        // Parse yt-dlp progress
-        if (output.includes('[download]')) {
-          const progressMatch = output.match(/(\d+\.\d+)%/);
-          const sizeMatch = output.match(/(\d+\.\d+\w+)/);
-          
-          if (progressMatch) {
-            downloadProgress = Math.min(80, parseFloat(progressMatch[1]));
-            progressBar?.update(downloadProgress, { 
-              size: sizeMatch ? sizeMatch[1] : fileSize 
-            });
-          }
-          
-          if (sizeMatch) {
-            fileSize = sizeMatch[1];
-          }
+
+      const attemptDownload = async (clientOverride?: string): Promise<void> => {
+        const format = config.downloadOptions.format || 'mp3';
+        const quality = config.downloadOptions.quality || '320k';
+        const formatSelector = quality === '96k'
+          ? 'bestaudio[abr<=96]/ba/b'
+          : quality === '192k'
+            ? 'bestaudio[abr<=192]/ba/b'
+            : quality === '320k'
+              ? 'bestaudio[abr<=320]/ba/b'
+              : 'bestaudio/best';
+        const audioQuality = quality === '96k'
+          ? '96K'
+          : quality === '192k'
+            ? '192K'
+            : quality === '320k'
+              ? '320K'
+              : '0';
+        const ffmpegBin = FileHelper.getFfmpegExecutable();
+        const args = [
+          ...this.buildYtDlpArgs(clientOverride),
+          '-x',
+          '--audio-format', format,
+          '--audio-quality', audioQuality,
+          '--format', formatSelector,
+          '--progress',
+          '--newline',
+          '--no-warnings',
+          '-o', outputPath.replace(/\.[^/.]+$/, '.%(ext)s')
+        ];
+        if (ffmpegBin) {
+          args.push('--ffmpeg-location', ffmpegBin);
         }
-        
-        // Check for completion
-        if (output.includes('[ExtractAudio]') || output.includes('Deleting original file')) {
-          progressBar?.update(85, { size: 'Converting...' });
-        }
-      });
-      
-      downloadProcess.stderr.on('data', (data: Buffer) => {
-        const error = data.toString();
-        errorOutput += error;
-        
-        // Log significant errors
-        if (error.includes('ERROR') || error.includes('WARNING')) {
-          this.logger.warn(chalk.yellow(`⚠️  ${track.artist} - ${track.title}: ${error.trim()}`));
-        }
-      });
-      
-      const downloadExitCode = await new Promise<number>((resolve) => {
-        downloadProcess.on('close', (code: number) => {
-          resolve(code);
+        args.push('--', track.url);
+
+        const downloadProcess = spawn(FileHelper.getYtDlpExecutable(), args, {
+          stdio: ['pipe', 'pipe', 'pipe']
         });
-      });
-      
-      if (downloadExitCode !== 0) {
-        throw new Error(`Download failed with code ${downloadExitCode}: ${errorOutput.trim()}`);
+
+        let downloadProgress = 0;
+        let fileSize = 'Unknown';
+        let errorOutput = '';
+
+        downloadProcess.stdout.on('data', (data: Buffer) => {
+          const output = data.toString();
+
+          // Parse yt-dlp progress
+          if (output.includes('[download]')) {
+            const progressMatch = output.match(/(\d+\.\d+)%/);
+            const sizeMatch = output.match(/(\d+\.\d+\w+)/);
+
+            if (progressMatch) {
+              downloadProgress = Math.min(80, parseFloat(progressMatch[1]));
+              progressBar?.update(downloadProgress, {
+                size: sizeMatch ? sizeMatch[1] : fileSize
+              });
+            }
+
+            if (sizeMatch) {
+              fileSize = sizeMatch[1];
+            }
+          }
+
+          // Check for completion
+          if (output.includes('[ExtractAudio]') || output.includes('Deleting original file')) {
+            progressBar?.update(85, { size: 'Converting...' });
+          }
+        });
+
+        downloadProcess.stderr.on('data', (data: Buffer) => {
+          const error = data.toString();
+          errorOutput += error;
+
+          // Log significant errors
+          if (error.includes('ERROR') || error.includes('WARNING')) {
+            this.logger.warn(chalk.yellow(`⚠️  ${track.artist} - ${track.title}: ${error.trim()}`));
+          }
+        });
+
+        const downloadExitCode = await new Promise<number>((resolve) => {
+          downloadProcess.on('close', (code: number) => {
+            resolve(code);
+          });
+        });
+
+        if (downloadExitCode !== 0) {
+          throw new Error(`Download failed with code ${downloadExitCode}: ${errorOutput.trim()}`);
+        }
+      };
+
+      const clientOrder = this.getYtDlpClientOrder();
+      let lastError: unknown;
+
+      for (const client of clientOrder) {
+        try {
+          await attemptDownload(client);
+          lastError = undefined;
+          break;
+        } catch (error) {
+          lastError = error;
+          if (!this.isRetriableYtDlpError(error)) {
+            break;
+          }
+        }
+      }
+
+      if (lastError) {
+        throw lastError;
       }
       
       progressBar?.update(87, { size: 'Download complete, processing metadata...' });
       this.logger.info(chalk.green(`📥 Downloaded: ${track.artist} - ${track.title}, processing metadata...`));
       
-      // Start parallel metadata processing with complete YouTube Music metadata
-      const metadataPromise = this.processMetadataParallel({
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        year: track.year,
-        thumbnailUrl: track.thumbnailUrl
-      }, outputPath);
-      
-      // Update progress while metadata processes
-      progressBar?.update(90, { size: 'Searching for metadata...' });
-      
-      await metadataPromise;
+      // Apply metadata to MP3 file (NodeID3 supports MP3 only)
+      const audioFormat = config.downloadOptions.format || 'mp3';
+      const finalPath = outputPath.replace(/\.[^.]+$/, `.${audioFormat}`);
+      if (audioFormat === 'mp3' && fs.existsSync(finalPath)) {
+        await this.processMetadataParallel({
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          year: track.year,
+          thumbnailUrl: track.thumbnailUrl
+        }, finalPath);
+      } else if (audioFormat !== 'mp3') {
+        this.logger.info(chalk.gray(`ℹ️  Skipping ID3 embedding for non-MP3 format: ${audioFormat}`));
+      }
       
       progressBar?.update(100, { size: 'Complete!' });
       
@@ -1308,7 +1428,7 @@ class YTMusicDownloader {
         }
       }
       
-      NodeID3.write(tags, filePath);
+      NodeID3.update(tags, filePath);
       this.logger.info(chalk.green(`✅ Complete metadata: ${metadata.artist} - ${metadata.title} (${metadata.album}, ${metadata.year || 'N/A'})`));
       
     } catch (error) {
@@ -1515,22 +1635,34 @@ class YTMusicDownloader {
     source: MusicSource
   ): Promise<{track: Track, confidence: number} | null> {
     try {
-      const searchQuery = `${originalParsed.artist} ${originalParsed.title}`;
-      const enhancedTrack = await this.metadataService.enhanceTrackMetadata({
-        title: searchQuery,
-        artist: '',
-        album: '',
-        source: source
-      } as Track);
-      
-      if (!enhancedTrack || !enhancedTrack.artist || !enhancedTrack.title) {
+      const downloader = this.downloaders.get(source);
+      if (!downloader || typeof downloader.searchTracks !== 'function') {
         return null;
       }
-      
-      // Calculate confidence based on string similarity
-      const confidence = this.calculateMatchConfidence(originalParsed, enhancedTrack);
-      
-      return { track: enhancedTrack, confidence };
+
+      const searchQuery = `${originalParsed.artist} ${originalParsed.title}`.trim();
+      const result = await downloader.searchTracks(searchQuery, 5);
+      const candidates: Track[] = result?.tracks || [];
+      if (candidates.length === 0) {
+        return null;
+      }
+
+      let bestTrack: Track | null = null;
+      let bestConfidence = 0;
+
+      for (const candidate of candidates) {
+        const confidence = this.calculateMatchConfidence(originalParsed, candidate);
+        if (confidence > bestConfidence) {
+          bestConfidence = confidence;
+          bestTrack = candidate;
+        }
+      }
+
+      if (!bestTrack) {
+        return null;
+      }
+
+      return { track: bestTrack, confidence: bestConfidence };
     } catch (error) {
       return null;
     }
@@ -1627,7 +1759,7 @@ class YTMusicDownloader {
         album: 'Unknown Album'
       };
       
-      NodeID3.write(tags, filePath);
+      NodeID3.update(tags, filePath);
       this.logger.info(chalk.blue(`🏷️  Applied minimal ID3 tags: ${tags.artist} - ${tags.title}`));
       
     } catch (error) {
@@ -1636,10 +1768,8 @@ class YTMusicDownloader {
   }  /**
    * Get cover art URL from enhanced track metadata
    */
-  private async getCoverArtUrl(track: Track, source: MusicSource): Promise<string | null> {
-    // This would need to be implemented based on the APIs
-    // For now, return null - we'll improve this
-    return null;
+  private async getCoverArtUrl(track: Track, _source: MusicSource): Promise<string | null> {
+    return track?.thumbnailUrl || null;
   }
 
   /**
@@ -1650,10 +1780,12 @@ class YTMusicDownloader {
       const { spawn } = require('child_process');
       
       // Use yt-dlp to get metadata
-      const ytdlp = spawn('yt-dlp', [
+      const ytdlp = spawn(FileHelper.getYtDlpExecutable(), [
+        ...this.buildYtDlpArgs(),
         '--print', '%(title)s|%(uploader)s|%(album)s|%(thumbnail)s',
         '--no-download',
-        `ytsearch1:"${query}"`
+        '--',
+        `ytsearch1:${query}`
       ]);
       
       let output = '';
@@ -1735,7 +1867,7 @@ class YTMusicDownloader {
         }
       }
       
-      NodeID3.write(tags, filePath);
+      NodeID3.update(tags, filePath);
       this.logger.info(chalk.green(`🏷️  Applied ID3 tags: ${tags.artist} - ${tags.title}`));
       
     } catch (error) {
@@ -1783,6 +1915,10 @@ class YTMusicDownloader {
 
       for (const file of files) {
         try {
+          if (path.extname(file).toLowerCase() !== '.mp3') {
+            console.log(chalk.gray(`ℹ️  Skipping non-MP3 file (ID3 only): ${path.basename(file)}`));
+            continue;
+          }
           console.log(chalk.cyan(`🔍 Processing: ${path.basename(file)}`));
           
           // Parse filename to get artist and title
@@ -1884,6 +2020,10 @@ class YTMusicDownloader {
 
       for (const file of filesNeedingCover) {
         try {
+          if (path.extname(file).toLowerCase() !== '.mp3') {
+            console.log(chalk.gray(`ℹ️  Skipping non-MP3 file (ID3 only): ${path.basename(file)}`));
+            continue;
+          }
           console.log(chalk.cyan(`🖼️  Processing: ${path.basename(file)}`));
           
           // Read existing metadata
@@ -1981,6 +2121,10 @@ class YTMusicDownloader {
 
       for (const file of files) {
         try {
+          if (path.extname(file).toLowerCase() !== '.mp3') {
+            console.log(chalk.gray(`ℹ️  Skipping non-MP3 file (ID3 only): ${path.basename(file)}`));
+            continue;
+          }
           console.log(chalk.cyan(`📝 Processing: ${path.basename(file)}`));
           
           // Read existing metadata
@@ -2080,6 +2224,10 @@ class YTMusicDownloader {
 
       for (const file of files) {
         try {
+          if (path.extname(file).toLowerCase() !== '.mp3') {
+            console.log(chalk.gray(`ℹ️  Skipping non-MP3 file (ID3 only): ${path.basename(file)}`));
+            continue;
+          }
           console.log(chalk.cyan(`\n🔄 Processing: ${path.basename(file)}`));
           
           const NodeID3 = require('node-id3');

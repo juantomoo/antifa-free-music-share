@@ -15,14 +15,29 @@ export interface Metadata {
 
 export class MetadataService {
   private logger = Logger.getInstance();
-  private spotifyDownloader: SpotifyDownloader;
-  private deezerDownloader: DeezerDownloader;
-  private tidalDownloader: TidalDownloader;
+  private _spotifyDownloader?: SpotifyDownloader;
+  private _deezerDownloader?: DeezerDownloader;
+  private _tidalDownloader?: TidalDownloader;
 
-  constructor() {
-    this.spotifyDownloader = new SpotifyDownloader();
-    this.deezerDownloader = new DeezerDownloader();
-    this.tidalDownloader = new TidalDownloader();
+  private get spotifyDownloader(): SpotifyDownloader {
+    if (!this._spotifyDownloader) {
+      this._spotifyDownloader = new SpotifyDownloader();
+    }
+    return this._spotifyDownloader;
+  }
+
+  private get deezerDownloader(): DeezerDownloader {
+    if (!this._deezerDownloader) {
+      this._deezerDownloader = new DeezerDownloader();
+    }
+    return this._deezerDownloader;
+  }
+
+  private get tidalDownloader(): TidalDownloader {
+    if (!this._tidalDownloader) {
+      this._tidalDownloader = new TidalDownloader();
+    }
+    return this._tidalDownloader;
   }
 
   /**
@@ -125,7 +140,7 @@ export class MetadataService {
           limit: 1
         },
         headers: {
-          'User-Agent': 'YTMusicDownloader/1.0.0'
+          'User-Agent': 'AntifaFreeMusicShare/1.0.0'
         },
         timeout: 10000
       });

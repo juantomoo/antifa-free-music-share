@@ -113,11 +113,13 @@ O conteúdo eliminado incluía:
 
 ---
 
-## 🛠️ Instalação
+## 📦 Downloads (v1.0.0) e Instalação
 
-### Pré-requisitos
+Os instaladores prontos (Linux `.rpm`, `.deb`, `.AppImage` e Windows NSIS/portátil `.exe` com `ffmpeg` embutido) estão disponíveis em **[GitHub Releases](https://github.com/juantomoo/antifa-free-music-share/releases/latest)**.
 
-- **Node.js 18+** ([Download](https://nodejs.org/))
+### Pré-requisitos (a partir do código-fonte)
+
+- **Node.js 20+** ([Download](https://nodejs.org/))
 - **yt-dlp** ([Guia de instalação](https://github.com/yt-dlp/yt-dlp#installation))
 - **ffmpeg** (para conversão de áudio)
 

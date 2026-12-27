@@ -1,8 +1,8 @@
-# 🏗️ Arquitectura de Descargas Locales
+# 🏭️ Arquitectura de Descargas Locales
 
 ## 📋 Resumen Ejecutivo
 
-**Antifa Free Music Share** implementa un sistema de descargas **100% local** que NO requiere:
+**Antifa Free Music Share** implementa un sistema de descargas **100% local** en la aplicación de escritorio (Electron) que NO requiere:
 - ❌ Servidores propios
 - ❌ Backends NodeJS/Python
 - ❌ Costos de infraestructura
@@ -13,7 +13,7 @@ Todo el procesamiento ocurre en el dispositivo del usuario usando:
 - ✅ APIs públicas gratuitas (Invidious, yt-dlp API)
 - ✅ WebAssembly (FFmpeg.wasm)
 - ✅ JavaScript vanilla
-- ✅ Capacitor Filesystem para Android
+- ✅ Sistema de archivos nativo de Node.js
 
 ---
 
@@ -39,9 +39,9 @@ Todo el procesamiento ocurre en el dispositivo del usuario usando:
 │     ↓                                                        │
 │  8. Descarga cover art desde thumbnail de YouTube           │
 │     ↓                                                        │
-│  9. Guarda en almacenamiento con Capacitor Filesystem       │
+│  9. Guarda en almacenamiento local (Node.js fs)             │
 │     ↓                                                        │
-│ 10. ✅ Archivo MP3 listo en /storage/.../AntifaFreeMusic   │
+│ 10. ✅ Archivo MP3 listo en carpeta seleccionada           │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -262,23 +262,13 @@ async downloadCoverArt(thumbnailUrl) {
 
 #### 2.6 Guardar Archivo
 
-**Electron**:
+**Electron/Desktop**:
 ```javascript
 // Usa Node.js fs directamente
 await window.electronAPI.saveFile(blob, filename, path);
 ```
 
-**Android**:
-```javascript
-// Usa Capacitor Filesystem
-await Filesystem.writeFile({
-  path: `${path}/${filename}`,
-  data: base64String,
-  directory: Directory.ExternalStorage
-});
-```
-
-**Web** (fallback):
+**Web** (fallback para desarrollo):
 ```javascript
 // Descarga tradicional del navegador
 const url = URL.createObjectURL(blob);

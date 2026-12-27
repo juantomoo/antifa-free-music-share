@@ -20,6 +20,7 @@ export class LyricsService {
    * Search for lyrics from multiple sources
    */
   async searchLyrics(artist: string, title: string): Promise<LyricsResult | null> {
+    this.geniusToken = process.env.GENIUS_ACCESS_TOKEN || this.geniusToken;
     // Try Genius first if token is available
     if (this.geniusToken) {
       const geniusResult = await this.searchGenius(artist, title);

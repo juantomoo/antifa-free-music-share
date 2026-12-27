@@ -3,6 +3,7 @@ import puppeteer from 'puppeteer';
 import { Track, Playlist, MusicSource, SearchResult, DownloadResult } from '../types';
 import { Logger } from '../utils/logger';
 import { ConfigManager } from '../utils/config';
+import { FileHelper } from '../utils/file-helper';
 import { YouTubeDownloader } from './youtube';
 
 export class TidalDownloader {
@@ -42,9 +43,16 @@ export class TidalDownloader {
     
     try {
       const scrapingOptions = this.config.getScrapingOptions();
+      const executablePath = FileHelper.getChromeExecutable();
+
+      if (!executablePath) {
+        this.logger.warn('Tidal scraping skipped: Chrome/Chromium not available.');
+        return { tracks: [], playlists: [], source: MusicSource.TIDAL };
+      }
       
       browser = await puppeteer.launch({
-        headless: 'new', // Use new headless mode to avoid deprecation warning
+        executablePath,
+        headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
       });
 
@@ -53,7 +61,7 @@ export class TidalDownloader {
 
       const searchUrl = `https://listen.tidal.com/search?q=${encodeURIComponent(query)}`;
       await page.goto(searchUrl, { waitUntil: 'networkidle2' });
-      await page.waitForTimeout(scrapingOptions.delay || 3000);
+      await new Promise((resolve) => setTimeout(resolve, scrapingOptions.delay || 3000));
 
       const tracks = await page.evaluate((maxResults: number) => {
         const trackElements = document.querySelectorAll('[data-test="grid-item"], .track-item');

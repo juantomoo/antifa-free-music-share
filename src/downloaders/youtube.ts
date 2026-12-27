@@ -1,10 +1,12 @@
-import youtubedl from 'youtube-dl-exec';
 import { Track, Playlist, MusicSource, DownloadResult, SearchResult } from '../types';
 import { Logger } from '../utils/logger';
 import { ConfigManager } from '../utils/config';
 import { FileHelper } from '../utils/file-helper';
 import axios from 'axios';
-import { execSync } from 'child_process';
+import * as path from 'path';
+import * as fs from 'fs';
+import { spawnSync } from 'child_process';
+import ytdl from '@distube/ytdl-core';
 
 export class YouTubeDownloader {
   private logger = Logger.getInstance();
@@ -23,13 +25,7 @@ export class YouTubeDownloader {
 
     try {
       // Use Python ytmusicapi script for accurate YouTube Music results
-      const scriptPath = require('path').join(__dirname, '../../ytmusic_search.py');
-      
-      const jsonOutput = execSync(`python3 "${scriptPath}" "${query}"`, {
-        encoding: 'utf8',
-        maxBuffer: 50 * 1024 * 1024, // 50MB buffer
-        timeout: 30000
-      });
+      const jsonOutput = this.runYtMusicScript(['--limit', String(maxResults), query], 30000);
 
       const results = JSON.parse(jsonOutput);
       
@@ -77,19 +73,120 @@ export class YouTubeDownloader {
 
     try {
       const downloadOptions = this.config.getConfig().downloadOptions;
+      const clientOrder = this.config.getYtDlpClientOrder().filter(c => c !== 'web');
+      const clients = [undefined, ...clientOrder];
       
       // Get best audio format based on quality setting
       const formatSelector = this.getFormatSelector(downloadOptions.quality);
 
-      await youtubedl(track.url, {
-        format: formatSelector,
-        output: outputPath,
-        audioFormat: downloadOptions.format,
-        audioQuality: 0,
-        extractAudio: true,
-        quiet: true,
-        noWarnings: true
-      });
+      const audioQuality = this.getAudioQualityValue(downloadOptions.quality);
+      const outputTemplate = this.toOutputTemplate(outputPath);
+      const { spawn } = require('child_process');
+
+      const attemptDownload = async (clientOverride?: string): Promise<void> => {
+        const ffmpegBin = FileHelper.getFfmpegExecutable();
+        const args = [
+          ...this.config.buildYtDlpArgs(clientOverride),
+          '-x',
+          '--audio-format', downloadOptions.format,
+          '--audio-quality', audioQuality,
+          '--format', formatSelector,
+          '--no-warnings',
+          '-o', outputTemplate
+        ];
+        if (ffmpegBin) {
+          args.push('--ffmpeg-location', ffmpegBin);
+        }
+        args.push('--', track.url);
+
+        const downloadProcess = spawn(FileHelper.getYtDlpExecutable(), args, {
+          stdio: ['pipe', 'pipe', 'pipe']
+        });
+
+        let errorOutput = '';
+
+        downloadProcess.stderr.on('data', (data: Buffer) => {
+          errorOutput += data.toString();
+        });
+
+        const downloadExitCode = await new Promise<number>((resolve) => {
+          downloadProcess.on('close', (code: number) => resolve(code));
+        });
+
+        if (downloadExitCode !== 0) {
+          throw new Error(`Download failed with code ${downloadExitCode}: ${errorOutput.trim()}`);
+        }
+      };
+
+      let lastError: unknown;
+      for (const client of clients) {
+        try {
+          await attemptDownload(client);
+          lastError = undefined;
+          break;
+        } catch (error) {
+          lastError = error;
+          if (!this.isRetriableYtDlpError(error)) {
+            break;
+          }
+        }
+      }
+      if (lastError) {
+        // As a last non-invasive attempt, try allowing unplayable formats
+        try {
+          this.logger.warn('Attempting yt-dlp with --allow-unplayable-formats fallback');
+          const { spawn } = require('child_process');
+          const ffmpegBin = FileHelper.getFfmpegExecutable();
+          const fallbackArgs = [
+            ...this.config.buildYtDlpArgs(),
+            '--allow-unplayable-formats',
+            '--no-update',
+            '-x',
+            '--audio-format', downloadOptions.format,
+            '--audio-quality', this.getAudioQualityValue(downloadOptions.quality),
+            '--format', formatSelector,
+            '-o', this.toOutputTemplate(outputPath)
+          ];
+          if (ffmpegBin) {
+            fallbackArgs.push('--ffmpeg-location', ffmpegBin);
+          }
+          fallbackArgs.push('--', track.url);
+          const fallbackProcess = spawn(FileHelper.getYtDlpExecutable(), fallbackArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+
+          const fallbackExit = await new Promise<number>((resolve) => {
+            fallbackProcess.on('close', (code: number) => resolve(code));
+          });
+
+          if (fallbackExit === 0) {
+            lastError = undefined;
+          }
+        } catch (e) {
+          // ignore and proceed to deeper fallback
+        }
+      }
+
+      if (lastError) {
+        // Try ytdl-core + ffmpeg fallback for signature/format issues or 403
+        const msg = lastError instanceof Error ? lastError.message : String(lastError);
+        if (msg.includes('Signature solving failed') || msg.includes('Requested format is not available') || msg.includes('HTTP Error 403')) {
+          this.logger.warn(`Fallback: attempting ytdl-core + ffmpeg for ${track.title}`);
+          try {
+            await this.downloadWithYtdlCore(track.url, outputPath, downloadOptions.format);
+            this.logger.success(`Downloaded via fallback: ${track.title}`);
+            return {
+              track,
+              filePath: outputPath,
+              success: true,
+              source: track.source
+            };
+          } catch (fbErr) {
+            this.logger.error(`Fallback failed: ${fbErr}`);
+            throw lastError;
+          }
+        }
+
+        throw lastError;
+      }
 
       this.logger.success(`Downloaded: ${track.title}`);
       return {
@@ -109,6 +206,46 @@ export class YouTubeDownloader {
     }
   }
 
+  private async downloadWithYtdlCore(url: string, outputPath: string, format: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      try {
+        const ffmpegBin = FileHelper.getFfmpegExecutable() || 'ffmpeg';
+        const codecArgs = format === 'flac'
+          ? ['-acodec', 'flac']
+          : format === 'm4a'
+            ? ['-acodec', 'aac', '-b:a', '192k']
+            : format === 'ogg'
+              ? ['-acodec', 'libvorbis', '-b:a', '192k']
+              : format === 'wav'
+                ? ['-acodec', 'pcm_s16le']
+                : ['-acodec', 'libmp3lame', '-b:a', '192k'];
+
+        const ffmpeg = require('child_process').spawn(ffmpegBin, [
+          '-y',
+          '-i', 'pipe:0',
+          '-vn',
+          ...codecArgs,
+          outputPath
+        ], { stdio: ['pipe', 'inherit', 'inherit'] });
+
+        const stream = ytdl(url, { quality: 'highestaudio' });
+        stream.on('error', (err: any) => {
+          ffmpeg.kill();
+          reject(err);
+        });
+
+        ffmpeg.on('close', (code: number) => {
+          if (code === 0) resolve();
+          else reject(new Error(`ffmpeg exited with code ${code}`));
+        });
+
+        stream.pipe(ffmpeg.stdin);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
   /**
    * Get playlist information (simplified)
    */
@@ -116,15 +253,36 @@ export class YouTubeDownloader {
     this.logger.info(`Fetching playlist: ${playlistUrl}`);
 
     try {
-      // Simplified implementation
+      const jsonOutput = this.runYtMusicScript(['--playlist', playlistUrl], 60000);
+      const playlistData = JSON.parse(jsonOutput);
+
+      if (playlistData.error) {
+        throw new Error(playlistData.error);
+      }
+
+      const tracks: Track[] = Array.isArray(playlistData.tracks)
+        ? playlistData.tracks.map((item: any) => ({
+            id: item.videoId || item.id,
+            title: item.title || 'Unknown Title',
+            artist: item.artist || 'Unknown Artist',
+            album: item.album || undefined,
+            duration: typeof item.duration === 'number' ? item.duration : undefined,
+            url: item.url || `https://music.youtube.com/watch?v=${item.videoId || item.id}`,
+            source: MusicSource.YOUTUBE_MUSIC,
+            thumbnailUrl: item.thumbnailUrl || undefined
+          }))
+        : [];
+
       return {
-        id: 'playlist-id',
-        title: 'Sample Playlist',
-        description: '',
-        tracks: [],
-        source: MusicSource.YOUTUBE,
-        url: playlistUrl,
-        totalTracks: 0
+        id: playlistData.id || playlistUrl,
+        title: playlistData.title || 'YouTube Music Playlist',
+        description: playlistData.description || undefined,
+        tracks,
+        source: MusicSource.YOUTUBE_MUSIC,
+        url: playlistData.url || playlistUrl,
+        thumbnailUrl: playlistData.thumbnailUrl || undefined,
+        owner: playlistData.owner || undefined,
+        totalTracks: playlistData.totalTracks || tracks.length
       };
     } catch (error) {
       this.logger.error('Error fetching playlist', error);
@@ -138,16 +296,51 @@ export class YouTubeDownloader {
   private getFormatSelector(quality: string): string {
     switch (quality) {
       case '96k':
-        return 'bestaudio[abr<=96]';
+        return 'bestaudio[abr<=96]/ba/b';
       case '192k':
-        return 'bestaudio[abr<=192]';
+        return 'bestaudio[abr<=192]/ba/b';
       case '320k':
-        return 'bestaudio[abr<=320]';
+        return 'bestaudio[abr<=320]/ba/b';
       case 'flac':
-        return 'bestaudio';
+        return 'bestaudio/best';
       default:
-        return 'bestaudio';
+        return 'bestaudio/best';
     }
+  }
+
+  private getAudioQualityValue(quality: string): string {
+    switch (quality) {
+      case '96k':
+        return '96K';
+      case '192k':
+        return '192K';
+      case '320k':
+        return '320K';
+      case 'flac':
+        return '0';
+      default:
+        return '0';
+    }
+  }
+
+  private toOutputTemplate(outputPath: string): string {
+    if (outputPath.includes('%(ext)s')) {
+      return outputPath;
+    }
+
+    if (outputPath.includes('.')) {
+      return outputPath.replace(/\.[^/.]+$/, '.%(ext)s');
+    }
+
+    return `${outputPath}.%(ext)s`;
+  }
+
+  private isRetriableYtDlpError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.includes('HTTP Error 403') || 
+           message.includes('unable to download video data') ||
+           message.includes('Requested format is not available') ||
+           message.includes('Sign in to confirm');
   }
 
   /**
@@ -206,6 +399,35 @@ export class YouTubeDownloader {
       this.logger.error('Error fetching metadata:', error);
       throw error;
     }
+  }
+
+  private getYtMusicScriptPath(): string {
+    return path.join(__dirname, '../../ytmusic_search.py');
+  }
+
+  private getPythonExecutable(): string {
+    return FileHelper.getPythonExecutable();
+  }
+
+  private runYtMusicScript(args: string[], timeout: number): string {
+    const scriptPath = this.getYtMusicScriptPath();
+    const pythonExe = this.getPythonExecutable();
+    const result = spawnSync(pythonExe, [scriptPath, ...args], {
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+      timeout
+    });
+
+    if (result.error) {
+      throw result.error;
+    }
+
+    if (typeof result.status === 'number' && result.status !== 0) {
+      const stderr = (result.stderr || '').trim();
+      throw new Error(stderr || 'ytmusic_search.py exited with an error');
+    }
+
+    return (result.stdout || '').trim();
   }
 }
 

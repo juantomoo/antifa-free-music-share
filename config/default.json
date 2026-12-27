@@ -36,6 +36,23 @@
     "waitForSelector": "",
     "delay": 1000
   },
+  "ytdlpOptions": {
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "extractorArgs": [],
+    "clientOrder": [
+      "ios",
+      "android"
+    ],
+    "minSleepInterval": 0.5,
+    "sleepRequests": 0.5,
+    "maxSleepInterval": 1.5,
+    "retries": 3,
+    "fragmentRetries": 3,
+    "concurrentFragments": 4,
+    "bufferSize": "16K",
+    "httpChunkSize": "10M",
+    "forceIpv4": false
+  },
   "sources": [
     "youtube_music",
     "youtube",

@@ -111,13 +111,31 @@ El contenido eliminado incluía:
 
 ---
 
-## 🛠️ Instalación
+## 📦 Descargas (v1.0.0)
+
+Los ejecutables listos para usar están disponibles en **[GitHub Releases](https://github.com/juantomoo/antifa-free-music-share/releases/latest)**:
+
+| Plataforma | Formato | Archivo | Notas |
+|---|---|---|---|
+| **Fedora / RHEL** | `.rpm` | `antifa-free-music-share-1.0.0.x86_64.rpm` | Instalación nativa con lanzador e icono (`sudo dnf install --nogpgcheck <archivo>.rpm`) |
+| **Debian / Ubuntu** | `.deb` | `antifa-free-music-share_1.0.0_amd64.deb` | `sudo dpkg -i <archivo>.deb` |
+| **Linux (Universal)** | `AppImage` | `Antifa Free Music Share-1.0.0.AppImage` | Portable (`chmod +x` y ejecutar) |
+| **Windows (x64)** | Instalador NSIS | `Antifa Free Music Share Setup 1.0.0.exe` | Incluye `ffmpeg.exe` (`b6.1.1`) |
+| **Windows (x64)** | Portable | `Antifa Free Music Share 1.0.0.exe` | Sin instalación, incluye `ffmpeg.exe` |
+
+> **Requisito en escritorio:** `yt-dlp` instalado y disponible en el sistema (o en `~/.local/bin/yt-dlp` / `.venv/`). `ffmpeg` ya viene empaquetado (`ffmpeg-static`).
+> **Nota sobre HTML en navegador:** abrir `electron/index.html` directamente en Chrome/Firefox puede ser bloqueado por CORS de YouTube; usa la app de escritorio (`.rpm`/`.deb`/`.AppImage`/`.exe`) o `npm run electron`.
+
+---
+
+## 🛠️ Instalación desde Código Fuente
 
 ### Prerequisitos
 
-- **Node.js 18+** ([Descargar](https://nodejs.org/))
-- **yt-dlp** ([Guía de instalación](https://github.com/yt-dlp/yt-dlp#installation))
-- **ffmpeg** (para conversión de audio)
+- **Node.js 20+** ([Descargar](https://nodejs.org/))
+- **yt-dlp** (`2026.12.12+` recomendado — [Guía de instalación](https://github.com/yt-dlp/yt-dlp#installation))
+- **ffmpeg** (para conversión de audio en CLI; escritorio ya incluye `ffmpeg-static`)
+- **Python 3 + `ytmusicapi`** *(opcional, usado como fallback de búsqueda CLI/Electron)*
 
 ```bash
 # Ubuntu/Debian
@@ -142,10 +160,13 @@ cd antifa-free-music-share
 # Instalar dependencias
 npm install
 
-# Compilar el proyecto
+# Compilar TypeScript
 npm run build
 
-# Ejecutar la aplicación
+# Ejecutar la aplicación de escritorio (Electron 45)
+npm run electron
+
+# O ejecutar el modo CLI interactivo
 npm start
 ```
 
@@ -210,22 +231,21 @@ Serás recibido con selección de idioma y un mensaje de liberación. Luego elig
    - Descargará 5 pistas en paralelo
    - Incrustará metadatos, portadas y letras
 
-### Arreglar Biblioteca Existente
+### Arreglar Biblioteca Existente (MP3 / ID3v2.4)
 
 #### 🏷️ Arreglar Metadatos
 - Apunta a tu directorio de música
-- La herramienta escanea archivos MP3/FLAC/M4A/OGG
-- Usa MusicBrainz para encontrar metadatos precisos
-- Corrige tags de artista, álbum, año, género
+- Escanea archivos `.mp3` (actualiza etiquetas ID3 con `NodeID3.update` sin borrar portadas ni letras)
+- Usa MusicBrainz, Spotify y Deezer para enriquecer artista, álbum, año y género
 
 #### 🖼️ Agregar Portadas
-- Busca en múltiples fuentes (MusicBrainz, Spotify, Deezer, iTunes, Last.fm)
-- Descarga la mayor calidad disponible (hasta 1200x1200)
-- Incrusta en archivos de audio
+- Busca en múltiples fuentes (MusicBrainz, Deezer, Last.fm, Spotify, iTunes)
+- Descarga la mayor calidad disponible (hasta 1200x1200) y detecta el MIME real (`JPEG`/`PNG`/`WebP`/`GIF`)
+- Incrusta en archivos MP3
 
 #### 📝 Agregar Letras
 - Obtiene de Genius y AZLyrics
-- Incrusta como letras no sincronizadas (tag USLT)
+- Incrusta como letras no sincronizadas (tag `USLT`)
 - Omite archivos que ya tienen letras
 
 #### 🔧 Procesamiento por Lotes
@@ -252,7 +272,7 @@ MAX_CONCURRENT_DOWNLOADS=5  # Descargas paralelas
 ## 🌍 Soporte Multilingüe
 
 La herramienta soporta:
-- 🇬🇧 **English** - [Read documentation in English](README.md)
+- 🇬🇧 **English** - [Read documentation in English](README-en.md)
 - 🇪🇸 **Español**
 - 🇧🇷 **Português** - [Ler documentação em português](README.pt.md)
 
@@ -262,16 +282,26 @@ El idioma se selecciona al inicio. Todos los mensajes, menús y textos de libera
 
 ## 📖 Cómo Funciona
 
-### Proceso de Descarga
+### Proceso de Búsqueda y Descarga
 
-1. **Extraer metadatos** de YouTube Music (fuente primaria)
+1. **Búsqueda nativa InnerTube** en Node.js (YouTube Music → YouTube Web → Invidious), sin requerir Python/`ytmusicapi` en la app empaquetada (con fallback opcional a `ytmusic_search.py` y `yt-dlp ytsearch`)
 2. **Verificar archivos existentes** para evitar duplicados
-3. **Descargar audio** usando yt-dlp (320kbps por defecto)
+3. **Descargar audio** usando `yt-dlp` + `ffmpeg-static` (320kbps MP3 por defecto)
 4. **Enriquecer metadatos** de MusicBrainz, Spotify, Deezer
-5. **Encontrar portada** de múltiples fuentes (prioridad: iTunes > Deezer > Spotify)
+5. **Encontrar portada** de múltiples fuentes (MusicBrainz, Deezer, Last.fm, Spotify, iTunes)
 6. **Obtener letras** de Genius o AZLyrics
-7. **Incrustar todo** en archivo de audio (tags ID3v2.4)
+7. **Incrustar todo** en archivo MP3 (tags ID3v2.4 sin sobrescribir etiquetas existentes)
 8. **Guardar en biblioteca** con nombre limpio: `Artista - Título.mp3`
+
+---
+
+## 🆕 Novedades v1.0.0
+
+- **Escritorio nativo (Linux & Windows):** Electron `45.8.2`, `electron-builder` `26.18.0`, iconos incluidos (`icon.png`/`.ico`/`.icns`) y `app.asar` reducido de **141 MB → 51 MB**.
+- **Búsqueda resiliente:** consulta directa a YouTube Music InnerTube (`params` actualizado de `ytmusicapi 1.12.x`), fallback a YouTube Web InnerTube, Invidious, `ytmusic_search.py` y `yt-dlp`.
+- **Seguridad:** eliminación de inyección de comandos en `bridge.js` (`execFile`/`spawn` + validación `http/https` + `--`), escape HTML en `renderer.js` y limpieza de dependencias vulnerables (`cors-anywhere`, `youtube-search-without-api-key`, `glob`, `cheerio`, etc.).
+- **Metadatos, portadas y letras:** corregidos los fallos al incrustar portadas/letras/géneros en MP3, conteo exacto de fallos y preservación de credenciales `.env`.
+- **Dependencias actualizadas:** `axios` `1.23.0`, `dotenv` `17.4.2`, `ffmpeg-static` `5.3.0`, `fs-extra` `11.4.1`, `puppeteer` `24.43.1`, `@distube/ytdl-core` `4.16.12`, `yt-dlp` `2026.12.12`, `ytmusicapi` `1.12.5`.
 
 ---
 
@@ -299,16 +329,14 @@ El idioma se selecciona al inicio. Todos los mensajes, menús y textos de libera
 
 ---
 
-## � Documentación
+## 📚 Documentación
 
-- **[Arquitectura de Descargas](ARQUITECTURA-DESCARGAS.md)** - Cómo funciona el sistema 100% local
-- **[Guía Android](ANDROID-README.md)** - Instalación y uso en Android
-- **[Guía Electron](ELECTRON-README.md)** - Instalación y uso en Desktop
-- **[APIs Usadas](APIs.md)** - MusicBrainz, Cover Art Archive, etc.
+- **[Guía de Aplicación de Escritorio](ELECTRON-README.md)** - Instalación y uso en Windows, macOS y Linux
+- **[Arquitectura de Descargas](ARQUITECTURA-DESCARGAS.md)** - Cómo funciona el sistema de descarga local
 
 ---
 
-## �📄 Licencia
+## 📄 Licencia
 
 **GPL-3.0-or-later**
 
